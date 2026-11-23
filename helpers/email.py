@@ -3,7 +3,7 @@ import os
 from django.template import loader
 from email.utils import parseaddr
 from sendgrid import SendGridAPIClient
-from sendgrid.helpers.mail import Mail, From, To, Content
+from sendgrid.helpers.mail import Mail, From, To, Content, TrackingSettings, ClickTracking
 
 class EmailMessage(object):
     def __init__(self, sender=None, to=None, subject=None):
@@ -86,6 +86,12 @@ TXT Version:
             html_content=self.html,
             plain_text_content=self.body
         )
+        # Turn off SendGrid click tracking so links go straight to the site. Tracking
+        # rewrites them to http:// links on SendGrid's branded admonymous.co subdomain,
+        # which has no HTTPS certificate, so browsers that require secure connections
+        # (e.g. Chrome's "Always use secure connections") warn before opening them.
+        message.tracking_settings = TrackingSettings(
+            click_tracking=ClickTracking(enable=False, enable_text=False))
         try:
             response = sg.send(message)
             logging.info(f"Email sent! SendGrid response code: {response.status_code}")
