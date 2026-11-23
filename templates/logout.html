@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block content %}
+
+<div style="width:500px;margin: 30px auto 0 auto;">
+
+<h1>Log out</h1>
+
+<form action="/logout" method="post" accept-charset="utf-8">
+  {% csrf_token %}
+  <p>Are you sure you want to log out of Admonymous?</p>
+  <input type="submit" class="btn primary" value="Log out"/> &nbsp; <a href="/">Cancel</a>
+</form>
+
+</div>
+
+{% endblock %}

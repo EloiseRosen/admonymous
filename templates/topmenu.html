@@ -5,12 +5,23 @@
   <div style="height:78px;padding:19px 32px 0 22px;">
     <div style="float:left;">
       <h2>{{ user.name }} ({{ user.username }})</h2>
-      <a href="/">My received feedback</a> | <a href="/{{ user.username }}">My public page</a> | <a href="/suggestions">Suggestions and FAQ</a> | <a href="/contact">Contact</a> | <a href="/logout">Log out</a>
+      <a href="/">My received feedback</a> | <a href="/{{ user.username }}">My public page</a> | <a href="/suggestions">Suggestions and FAQ</a> | <a href="/contact">Contact</a> | <a href="/logout" id="logout-link">Log out</a>
     </div>
     <div style="float:right;text-align:right;">
       <a href="/"><img src="/static/images/Admonymous_logo.png" width="288" height="45" style="margin:20px 0 0 0;"/></a>
     </div>
   </div>
+  {# Logging out is a CSRF-protected POST. Modified clicks (new tab/window) follow the link, which shows a confirmation page. #}
+  <form id="logout-form" action="/logout" method="post" style="display:none;">{% csrf_token %}</form>
+  <script type="text/javascript">
+    document.getElementById('logout-link').onclick = function (event) {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return true;
+      }
+      document.getElementById('logout-form').submit();
+      return false;
+    };
+  </script>
   {% else %}
   <div style="height:48px;padding:19px 32px 0 22px;">
     <div style="float:right;text-align:right;">

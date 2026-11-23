@@ -16,6 +16,7 @@ from django.shortcuts import render, redirect
 from django.http import HttpResponse
 from django.urls import path
 from django.urls import reverse
+from django.views.decorators.http import require_http_methods, require_POST
 from google.cloud import ndb
 from google.cloud import secretmanager
 from django.utils.encoding import force_str, smart_str
@@ -339,6 +340,16 @@ def sanitize_feedback_html(dirty_html):
     )
 
 
+def normalize_newlines(text):
+    """Convert CRLF and lone CR line breaks to LF.
+
+    Browsers count each textarea line break as one character when enforcing
+    maxlength, but submit it as CRLF. Normalize before checking lengths so the
+    server's limit matches what the browser allowed.
+    """
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
 def get_profile_form_values(user):
     return {
         'name_form_value': html.unescape(user.name or ''),
@@ -437,7 +448,7 @@ def home_post(request):
 
     raw_name = request.POST.get('name', '')
     raw_username = request.POST.get('username', '')
-    raw_message = request.POST.get('message', '')
+    raw_message = normalize_newlines(request.POST.get('message', ''))
     raw_feedback_topics = request.POST.get('feedback_topics', '')
 
     name_error = None
@@ -570,7 +581,7 @@ def user_page_post(request, username):
         )
 
     author_raw = request.POST.get('author', 'anonymous')
-    body_raw = request.POST.get('body', '')
+    body_raw = normalize_newlines(request.POST.get('body', ''))
 
     form_values = {
         'feedback_author_form_value': author_raw[:MAX_FEEDBACK_AUTHOR_LENGTH],
@@ -689,11 +700,12 @@ def suggestions(request):
         'topic_list': all_topics
     })
 
+@require_POST
 def delete_response(request):
     user = get_current_user(request)
     if not user:
         return redirect('/')
-    resp_id = request.GET.get('id')
+    resp_id = request.POST.get('response_id')
     if not resp_id:
         return redirect('/')
     try:
@@ -707,10 +719,20 @@ def delete_response(request):
     resp.key.delete()
     return redirect('/')
 
+@require_http_methods(["GET", "POST"])
 def logout_view(request):
-    request.session.flush()
-    return redirect('/')
+    # Logging out requires a CSRF-protected POST, so another site can't log
+    # people out with a link. A GET (old link, new tab, no JavaScript) shows a
+    # confirmation form instead.
+    if request.method == 'POST':
+        request.session.flush()
+        return redirect('/')
+    user = get_current_user(request)
+    if not user:
+        return redirect('/')
+    return render(request, 'logout.html', {'user': user})
 
+@require_POST
 def delete_user(request):
     user = get_current_user(request)
     if not user:
