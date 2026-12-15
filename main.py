@@ -337,7 +337,14 @@ def get_current_user(request):
     return key.get()
 
 def sanitize_user_input(dirty_text):
-    return TEXT_CLEANER.clean(dirty_text or "")
+    text = dirty_text or ""
+    # Preserve the break between pasted paragraphs or list items when their
+    # tags are stripped. nh3 still handles all HTML filtering.
+    text = re.sub(r'(?i)(</(?:p|div|li)>)(?=\s*<(?:p|div|li)\b)', r'\1\n', text)
+    # An unfinished tag at the end of a fragment is discarded by HTML parsers.
+    # Keep comparisons like "x<y" as text, including after complete markup.
+    prefix, end, tail = text.rpartition('>')
+    return TEXT_CLEANER.clean(prefix + end + tail.replace('<', '&lt;'))
 
 
 def sanitize_single_line_user_input(dirty_text):
@@ -635,7 +642,8 @@ def user_page_post(request, username):
             success=True,
         )
 
-    textile_html = force_str(textile(smart_str(body_stripped)))
+    # Textile 4.0.5 treats a leading space as a request to skip paragraph formatting.
+    textile_html = force_str(textile(smart_str(body_stripped.strip())))
     processed_body_html = sanitize_feedback_html(textile_html)
     if len(processed_body_html.encode('utf-8')) > MAX_FEEDBACK_HTML_BYTES:
         return validation_error(

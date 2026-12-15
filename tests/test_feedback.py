@@ -41,6 +41,25 @@ class FeedbackTests(unittest.TestCase):
         send.assert_called_once()
         self.assertIn(body, send.call_args.args[0].html)
 
+    def test_plain_comparisons_and_block_breaks(self):
+        self.assertEqual(main.sanitize_user_input('x<y'), 'x&lt;y')
+        self.assertEqual(main.sanitize_user_input('<b>Compare</b> A<B here'),
+                         'Compare A&lt;B here')
+        self.assertEqual(main.sanitize_user_input('<p>One</p><p>Two</p>'), 'One\nTwo')
+        self.assertEqual(main.sanitize_user_input('<ul><li>One</li><li>Two</li></ul>'),
+                         'One\nTwo')
+
+    def test_comparison_and_line_break_reach_storage_and_email(self):
+        with patch.object(main, 'Response') as entity, \
+                patch.object(main.email.EmailMessage, 'send', autospec=True) as send:
+            response = self.client.post('/reader/post', {
+                'body': ' How does A<B compare?\nPlease explain.',
+            }, secure=True)
+        self.assertEqual(response.status_code, 200)
+        body = entity.call_args.kwargs['body']
+        self.assertIn('How does A&lt;B compare?<br>\nPlease explain.', body)
+        self.assertIn(body, send.call_args.args[0].html)
+
     def test_html_policy(self):
         formatted = main.sanitize_feedback_html(
             '<p class="note" lang="en"><strong title="extra">hello</strong>'
