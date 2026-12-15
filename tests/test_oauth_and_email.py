@@ -1,4 +1,6 @@
 """Offline regression tests. Run with python -m unittest discover -s tests."""
+import base64
+import hashlib
 import io
 import json
 import os
@@ -41,7 +43,8 @@ class SignInTests(unittest.TestCase):
     def login(self):
         response = self.client.get('/login', secure=True)
         self.assertEqual(response.status_code, 302)
-        return parse_qs(urlsplit(response.url).query)['state'][0]
+        self.login_params = parse_qs(urlsplit(response.url).query)
+        return self.login_params['state'][0]
 
     def callback(self, **params):
         return self.client.get('/oauth-callback', params, secure=True)
@@ -56,14 +59,28 @@ class SignInTests(unittest.TestCase):
         self.assertNotIn('user_key', self.client.session)
 
     def test_two_tabs_and_cancellation(self):
+        first_verifier = self.client.session['oauth_code_verifier']
         second = self.login()
+        second_verifier = self.client.session['oauth_code_verifier']
+        self.assertNotEqual(first_verifier, second_verifier)
         self.assert_retry(self.callback(state=self.state, code='private-code'))
         self.assertEqual(self.client.session['oauth_state'], second)
+        self.assertEqual(self.client.session['oauth_code_verifier'], second_verifier)
         canceled = self.callback(state=second, error='access_denied')
         self.assert_retry(canceled)
         self.assertIn(b'Sign-in canceled', canceled.content)
         self.assertNotIn('oauth_state', self.client.session)
+        self.assertNotIn('oauth_code_verifier', self.client.session)
         self.assert_retry(self.callback(state=second, code='private-code'))
+        self.send.assert_not_called()
+
+    def test_login_started_before_pkce_requires_retry(self):
+        session = self.client.session
+        del session['oauth_code_verifier']
+        session.save()
+        self.client.cookies[main.settings.SESSION_COOKIE_NAME] = session.session_key
+        self.assert_retry(self.callback(state=self.state, code='private-code'))
+        self.assertNotIn('oauth_state', self.client.session)
         self.send.assert_not_called()
 
     def test_invalid_or_missing_parameters(self):
@@ -80,6 +97,7 @@ class SignInTests(unittest.TestCase):
         now = main.time.time()
         with patch('main.time.time', return_value=now + main.OAUTH_STATE_LIFETIME + 1):
             self.assert_retry(self.callback(state=self.state, code='private-code'))
+        self.assertNotIn('oauth_code_verifier', self.client.session)
         self.send.assert_not_called()
 
     def test_library_rejection(self):
@@ -109,6 +127,19 @@ class SignInTests(unittest.TestCase):
         self.assertEqual(response.url, '/')
         self.assertEqual(self.client.session['user_key'], 'user-id')
         self.assertNotIn('oauth_state', self.client.session)
+        self.assertNotIn('oauth_code_verifier', self.client.session)
+        # Check the actual token request, since a mocked Google response would
+        # succeed even if the callback lost the verifier.
+        request = self.send.call_args_list[0].args[0]
+        self.assertEqual(request.url, 'https://oauth2.googleapis.com/token')
+        fields = parse_qs(request.body)
+        self.assertEqual(fields['redirect_uri'], self.login_params['redirect_uri'])
+        verifier, = fields['code_verifier']
+        digest = hashlib.sha256(verifier.encode('ascii')).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')
+        self.assertEqual(self.login_params['code_challenge_method'], ['S256'])
+        self.assertEqual(self.login_params['code_challenge'], [challenge])
+        self.assertNotIn('code_verifier', self.login_params)
         self.assertEqual(self.callback(state=self.state, code='private-code').status_code, 400)
         self.assertEqual(self.send.call_count, 2)
 

@@ -7,8 +7,8 @@ MAX_FEEDBACK_TOPIC_LENGTH = 200
 # Valid input is at most 5,024 characters plus incidental blank-line whitespace.
 MAX_FEEDBACK_TOPICS_INPUT_LENGTH = 10_000
 
-# Bleach can expand one input character ("&") to five serialized characters.
-MAX_STORED_FEEDBACK_TOPIC_LENGTH = MAX_FEEDBACK_TOPIC_LENGTH * 5
+# A non-breaking space serializes as the six characters in "&nbsp;".
+MAX_STORED_FEEDBACK_TOPIC_LENGTH = MAX_FEEDBACK_TOPIC_LENGTH * 6
 MAX_STORED_FEEDBACK_TOPICS_LENGTH = (
     MAX_FEEDBACK_TOPICS * MAX_STORED_FEEDBACK_TOPIC_LENGTH
     + MAX_FEEDBACK_TOPICS
