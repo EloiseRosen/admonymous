@@ -1,5 +1,6 @@
 runtime: python312
 entrypoint: gunicorn -b :$PORT main:application
+service_account: admonymous-runtime@crockersrules-hrd.iam.gserviceaccount.com
 
 env_variables:
   GCP_PROJECT_ID: "crockersrules-hrd"
