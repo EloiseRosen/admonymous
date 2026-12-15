@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    allow:
+      - dependency-type: "all"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+        # Review OAuth flow changes separately from routine updates.
+        exclude-patterns: ["google-auth-oauthlib"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
