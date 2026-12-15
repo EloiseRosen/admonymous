@@ -1,9 +1,54 @@
 import logging
 import os
+import socket
+import time
+from urllib.error import URLError
 from django.template import loader
 from email.utils import parseaddr
 from sendgrid import SendGridAPIClient
-from sendgrid.helpers.mail import Mail, From, To, Content, TrackingSettings, ClickTracking
+from sendgrid.helpers.mail import Mail, From, To, TrackingSettings, ClickTracking
+
+
+SEND_TIMEOUT = 4
+RETRY_DELAYS = (0.5, 1.0)
+TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
+
+
+def _send_with_retries(client, message):
+    # Keep the total wait below the worker timeout. A read timeout after sending
+    # may mean the email was accepted, so don't resend on an ambiguous result.
+    client.client.timeout = SEND_TIMEOUT
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        connection_failed = False
+        try:
+            response = client.send(message)
+            status = response.status_code
+            if 200 <= status < 300:
+                return
+            headers = response.headers
+        except Exception as error:
+            cause = error.reason if isinstance(error, URLError) else error
+            status = getattr(error, 'status_code', None) or type(cause).__name__
+            headers = getattr(error, 'headers', None)
+            connection_failed = isinstance(cause, (ConnectionRefusedError, socket.gaierror))
+
+        if status not in TRANSIENT_STATUSES and not connection_failed:
+            break
+        if attempt == len(RETRY_DELAYS):
+            break
+        delay = RETRY_DELAYS[attempt]
+        retry_after = (headers or {}).get('Retry-After')
+        if retry_after is not None:
+            # Don't retry early or block the request for a long provider cooldown.
+            if str(retry_after) not in ('0', '1', '2'):
+                break
+            delay = max(delay, int(retry_after))
+        time.sleep(delay)
+
+    # Cloud Monitoring matches this marker. Never include headers, mail or
+    # provider error bodies, which can contain the recipient or feedback.
+    logging.error("admonymous_notification_failed status=%s attempts=%d", status, attempt + 1)
+
 
 class EmailMessage(object):
     def __init__(self, sender=None, to=None, subject=None):
@@ -30,18 +75,7 @@ class EmailMessage(object):
         self.html = loader.render_to_string(f'_email/{template_name}.html', template_values)
         self.body = loader.render_to_string(f'_email/{template_name}.txt', template_values)
 
-        # if in dev, just log.  otherwise, actually send.
-        if DEBUG:
-            logging.info(f"""
-HTML Version:
-
-{self.html}
-
-TXT Version:
-
-{self.body}
-""")
-        else:
+        if not DEBUG:
             self.send()
 
     def render(self, template_name, additional_template_values):
@@ -67,7 +101,7 @@ TXT Version:
         """
         sg_api_key = os.environ.get('SENDGRID_API_KEY')
         if not sg_api_key:
-            logging.error("SENDGRID_API_KEY not found in environment")
+            logging.error("admonymous_notification_failed status=missing_key attempts=0")
             return
 
         sg = SendGridAPIClient(sg_api_key)
@@ -92,8 +126,4 @@ TXT Version:
         # (e.g. Chrome's "Always use secure connections") warn before opening them.
         message.tracking_settings = TrackingSettings(
             click_tracking=ClickTracking(enable=False, enable_text=False))
-        try:
-            response = sg.send(message)
-            logging.info(f"Email sent! SendGrid response code: {response.status_code}")
-        except Exception as e:
-            logging.exception('error: failed to send email with SendGrid')
+        _send_with_retries(sg, message)

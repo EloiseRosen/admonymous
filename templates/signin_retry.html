@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign in to Admonymous</title>
+    <link rel="stylesheet" href="/static/bootstrap.css">
+    <link rel="stylesheet" href="/static/styles.css">
+  </head>
+  <body>
+    <main style="max-width: 32rem; margin: 8vh auto">
+      <a href="/"><img src="/static/images/Admonymous_logo.png" width="288" height="45" alt="Admonymous"></a>
+      {% if denied %}
+        <h1>Sign-in canceled</h1>
+        <p>Google sign-in was declined. You can still leave feedback without signing in.</p>
+      {% elif unavailable %}
+        <h1>Sign-in is temporarily unavailable</h1>
+        <p>We couldn't complete sign-in with Google. Please try again in a moment.</p>
+      {% else %}
+        <h1>Let's start sign-in again</h1>
+        <p>This sign-in link is invalid or has expired. Use your most recent sign-in tab or start again here.</p>
+      {% endif %}
+      <p><a class="btn primary" href="{% url 'login' %}">Try again</a> &nbsp; <a href="/">Go home</a></p>
+    </main>
+  </body>
+</html>

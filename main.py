@@ -13,10 +13,11 @@ import django
 from django.conf import settings
 from django.core.wsgi import get_wsgi_application
 from django.shortcuts import render, redirect
-from django.http import HttpResponse
+from django.utils.crypto import constant_time_compare
 from django.urls import path
 from django.urls import reverse
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from google.cloud import ndb
 from google.cloud import secretmanager
 from django.utils.encoding import force_str, smart_str
@@ -24,6 +25,9 @@ from textile import textile
 from helpers import email
 import bleach
 import google_auth_oauthlib.flow
+from oauthlib.oauth2 import (
+    AccessDeniedError, InvalidGrantError, MismatchingStateError, OAuth2Error,
+)
 import requests
 import time
 import hmac
@@ -50,6 +54,8 @@ MAX_INDEXED_STRING_BYTES = 1_500
 # Bump this value to invalidate every existing authenticated signed-cookie
 # session. Sessions created before HTTPS enforcement do not contain this value.
 AUTH_SESSION_VERSION = 2
+OAUTH_STATE_LIFETIME = 15 * 60
+OAUTH_TIMEOUT = (3, 5)  # connect, read (seconds), per Google request
 
 FEEDBACK_HTML_TAGS = frozenset({
     'p', 'br', 'strong', 'em', 'b', 'i',
@@ -769,6 +775,8 @@ def _https_absolute_uri(request, path_or_fullpath):
 
 
 # Google OAuth 2.0 login flow
+@never_cache
+@require_GET
 def login_view(request):
     config = load_oauth_config()
     flow = google_auth_oauthlib.flow.Flow.from_client_config(config, scopes=SCOPES)
@@ -786,15 +794,38 @@ def login_view(request):
     else:
         state_str = str(state_bytes)
 
-    # store  OAuth state in the session so that it can be retrieved by oauth_callback
     request.session['oauth_state'] = state_str
+    request.session['oauth_started_at'] = time.time()
     return redirect(authorization_url)
 
 
+def _signin_retry(request, status=400, *, denied=False):
+    # The callback URL can contain a code. Keep it out of referrers and analytics.
+    response = render(request, 'signin_retry.html', {
+        'denied': denied,
+        'unavailable': status == 503,
+    }, status=status)
+    response['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@never_cache
+@require_GET
 def oauth_callback(request):
     state = request.session.get('oauth_state')
-    if not state:
-        return HttpResponse("No OAuth state in session, please try again.", status=400)
+    states = request.GET.getlist('state')
+    if not state or len(states) != 1 or not constant_time_compare(state, states[0]):
+        # A stale tab must not invalidate a newer sign-in in the same browser.
+        return _signin_retry(request)
+
+    request.session.pop('oauth_state')
+    started_at = request.session.pop('oauth_started_at', 0)
+    if not 0 <= time.time() - started_at <= OAUTH_STATE_LIFETIME:
+        return _signin_retry(request)
+    if 'error' in request.GET:
+        return _signin_retry(request, denied=request.GET.get('error') == 'access_denied')
+    if len(request.GET.getlist('code')) != 1 or not request.GET.get('code'):
+        return _signin_retry(request)
 
     config = load_oauth_config()
     # create the Flow object with the same 'state' and 'scopes' as the original request.
@@ -807,39 +838,33 @@ def oauth_callback(request):
     flow.redirect_uri = _https_absolute_uri(request, request.path)
 
     authorization_response = _https_absolute_uri(request, request.get_full_path())
-    flow.fetch_token(authorization_response=authorization_response)
-
-    creds = flow.credentials
-    if not creds or not creds.valid:
-        return HttpResponse("Invalid credentials from Google OAuth", status=400)
-
     try:
+        flow.fetch_token(authorization_response=authorization_response, timeout=OAUTH_TIMEOUT)
+        creds = flow.credentials
+        if not creds or not creds.valid:
+            return _signin_retry(request)
         userinfo_resp = requests.get(
             'https://www.googleapis.com/oauth2/v3/userinfo',
-            headers={'Authorization': f'Bearer {creds.token}'}
+            headers={'Authorization': f'Bearer {creds.token}'},
+            timeout=OAUTH_TIMEOUT,
         )
+        userinfo_resp.raise_for_status()
         userinfo = userinfo_resp.json()
-        email = userinfo.get('email')
+    except AccessDeniedError:
+        return _signin_retry(request, denied=True)
+    except (MismatchingStateError, InvalidGrantError):
+        return _signin_retry(request)
+    except (OAuth2Error, requests.RequestException, ValueError, KeyError) as error:
+        # Provider errors can include the raw response or authorization URL.
+        logging.warning("Google sign-in unavailable (%s)", type(error).__name__)
+        return _signin_retry(request, status=503)
 
-        name_raw = force_str(userinfo.get('name') or '')
-        bounded_name = name_raw[:MAX_PROFILE_NAME_LENGTH]
-        name_clean = sanitize_single_line_user_input(bounded_name)
-
-    except Exception:
-        logging.exception("Failed to fetch user info from Google OAuth")
-        return HttpResponse("Google sign-in failed. Please try again.", status=500)
-
-    if not email:
-        return HttpResponse("No email returned by Google OAuth", status=400)
-    
-    if hasattr(flow, '_credentials'):
-        try:
-            del flow._credentials
-        except:
-            pass
-
-    if hasattr(flow, 'oauth2session') and flow.oauth2session:
-        flow.oauth2session.token = {}
+    if not isinstance(userinfo, dict) or not userinfo.get('email'):
+        return _signin_retry(request)
+    email = userinfo['email']
+    name_raw = force_str(userinfo.get('name') or '')
+    bounded_name = name_raw[:MAX_PROFILE_NAME_LENGTH]
+    name_clean = sanitize_single_line_user_input(bounded_name)
 
     existing_user = User.query(User.google_account_str == email).get()
     if not existing_user:
@@ -859,7 +884,6 @@ def oauth_callback(request):
     request.session.cycle_key()
     request.session['user_key'] = existing_user.key.urlsafe().decode('utf-8')
     request.session['auth_session_version'] = AUTH_SESSION_VERSION
-    request.session.pop('oauth_state', None)
     return redirect('/')
 
 

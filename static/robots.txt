@@ -1,0 +1,8 @@
+User-agent: *
+Disallow: /login$
+Disallow: /oauth-callback
+Disallow: /logout$
+Disallow: /post_home$
+Disallow: /delete_admonition$
+Disallow: /delete_username$
+Disallow: /*/post$
