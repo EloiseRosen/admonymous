@@ -23,7 +23,7 @@ from google.cloud import secretmanager
 from django.utils.encoding import force_str, smart_str
 from textile import textile
 from helpers import email
-import bleach
+import nh3
 import google_auth_oauthlib.flow
 from oauthlib.oauth2 import (
     AccessDeniedError, InvalidGrantError, MismatchingStateError, OAuth2Error,
@@ -62,6 +62,16 @@ FEEDBACK_HTML_TAGS = frozenset({
     'ul', 'ol', 'li', 'blockquote', 'pre', 'code',
     'del', 'ins', 'sup', 'sub',
 })
+
+# The templates display stored values as HTML. Keep text HTML-escaped, and
+# allow only formatting tags without attributes after Textile conversion.
+TEXT_CLEANER = nh3.Cleaner(tags=set(), attributes={}, link_rel=None)
+FEEDBACK_CLEANER = nh3.Cleaner(
+    tags=set(FEEDBACK_HTML_TAGS),
+    attributes={'*': set()},  # Clear nh3's global attributes, including title and lang.
+    url_schemes=set(),
+    link_rel=None,
+)
 
 FORM_LIMITS = {
     'max_feedback_body_length': MAX_FEEDBACK_BODY_LENGTH,
@@ -327,7 +337,7 @@ def get_current_user(request):
     return key.get()
 
 def sanitize_user_input(dirty_text):
-    return bleach.clean(dirty_text or "", tags=[], attributes={}, strip=True)  # (tags is for allowing certain tags to stay)
+    return TEXT_CLEANER.clean(dirty_text or "")
 
 
 def sanitize_single_line_user_input(dirty_text):
@@ -336,14 +346,7 @@ def sanitize_single_line_user_input(dirty_text):
 
 
 def sanitize_feedback_html(dirty_html):
-    return bleach.clean(
-        dirty_html or "",
-        tags=FEEDBACK_HTML_TAGS,
-        attributes={},
-        protocols=frozenset(),
-        strip=True,
-        strip_comments=True,
-    )
+    return FEEDBACK_CLEANER.clean(dirty_html or "")
 
 
 def normalize_newlines(text):
@@ -640,14 +643,7 @@ def user_page_post(request, username):
             'body',
         )
 
-    visible_body = html.unescape(
-        bleach.clean(
-            processed_body_html,
-            tags=[],
-            attributes={},
-            strip=True,
-        )
-    ).strip()
+    visible_body = html.unescape(sanitize_user_input(processed_body_html)).strip()
     if not visible_body:
         return validation_error('Enter feedback before submitting.', 'body')
 
@@ -779,8 +775,10 @@ def _https_absolute_uri(request, path_or_fullpath):
 @require_GET
 def login_view(request):
     config = load_oauth_config()
-    flow = google_auth_oauthlib.flow.Flow.from_client_config(config, scopes=SCOPES)
-    
+    flow = google_auth_oauthlib.flow.Flow.from_client_config(
+        config, scopes=SCOPES, autogenerate_code_verifier=True,
+    )
+
     flow.redirect_uri = _https_absolute_uri(request, reverse('oauth_callback'))
 
     # request offline access so that google gives us a refresh token
@@ -795,6 +793,8 @@ def login_view(request):
         state_str = str(state_bytes)
 
     request.session['oauth_state'] = state_str
+    # The callback builds a new Flow, which needs this sign-in's PKCE verifier.
+    request.session['oauth_code_verifier'] = flow.code_verifier
     request.session['oauth_started_at'] = time.time()
     return redirect(authorization_url)
 
@@ -819,20 +819,19 @@ def oauth_callback(request):
         return _signin_retry(request)
 
     request.session.pop('oauth_state')
+    code_verifier = request.session.pop('oauth_code_verifier', None)
     started_at = request.session.pop('oauth_started_at', 0)
     if not 0 <= time.time() - started_at <= OAUTH_STATE_LIFETIME:
         return _signin_retry(request)
     if 'error' in request.GET:
         return _signin_retry(request, denied=request.GET.get('error') == 'access_denied')
-    if len(request.GET.getlist('code')) != 1 or not request.GET.get('code'):
+    if not code_verifier or len(request.GET.getlist('code')) != 1 or not request.GET.get('code'):
         return _signin_retry(request)
 
     config = load_oauth_config()
-    # create the Flow object with the same 'state' and 'scopes' as the original request.
     flow = google_auth_oauthlib.flow.Flow.from_client_config(
-        config, 
-        scopes=SCOPES, 
-        state=state
+        config, scopes=SCOPES, state=state,
+        code_verifier=code_verifier, autogenerate_code_verifier=False,
     )
 
     flow.redirect_uri = _https_absolute_uri(request, request.path)

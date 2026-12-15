@@ -19,5 +19,6 @@ __pycache__/
 /setup.cfg
 
 #!include:.gitignore
+/.github/
 /tests/
 /ad_hoc_scripts/
