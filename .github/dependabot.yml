@@ -4,15 +4,24 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    allow:
-      - dependency-type: "all"
+    # Security fixes only: 0 turns off routine version-update PRs.
+    # Security PRs have their own limit, so they still open.
+    open-pull-requests-limit: 0
     groups:
-      minor-and-patch:
-        update-types: ["minor", "patch"]
-        # Review OAuth flow changes separately from routine updates.
-        exclude-patterns: ["google-auth-oauthlib"]
+      # All security fixes in one PR, major-version bumps included.
+      security-fixes:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    # Security fixes only: 0 turns off routine version-update PRs.
+    # Security PRs have their own limit, so they still open.
+    open-pull-requests-limit: 0
+    groups:
+      # All security fixes in one PR, major-version bumps included.
+      security-fixes:
+        applies-to: security-updates
+        patterns: ["*"]
