@@ -1,6 +1,7 @@
 """Check submitted feedback and profile text without sending mail or writing data."""
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import Client
@@ -13,7 +14,7 @@ with patch('google.cloud.secretmanager.SecretManagerServiceClient') as secrets, 
 
 class FeedbackTests(unittest.TestCase):
     def setUp(self):
-        self.client = Client()
+        self.client = Client(HTTP_HOST='www.admonymous.co')
         self.target = main.User(username='reader', name='Reader',
                                 google_account_str='reader@example.org')
         for target, value in [('main.get_user_by_username', self.target),
@@ -21,6 +22,26 @@ class FeedbackTests(unittest.TestCase):
             p = patch(target, return_value=value)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_feedback_page_policy_and_post_only_forms(self):
+        response = self.client.get('/reader', secure=True)
+        self.assertIn("script-src 'self';", response['Content-Security-Policy'])
+        self.assertIn('no-store', response['Cache-Control'])
+        self.assertIn(b'src="/static/pages.js"', response.content)
+        self.assertNotIn(b'jquery', response.content)
+        for path in ('/reader/post', '/post_home'):
+            self.assertEqual(self.client.get(path, secure=True).status_code, 405)
+
+    def test_existing_feedback_rendered_with_current_formatting_policy(self):
+        stored = SimpleNamespace(key=SimpleNamespace(id=lambda: 42), create_date=None,
+                                 author='Alex &amp; <b>Sam</b>',
+                                 body='<strong>Good</strong> &amp; <a href="/">thanks</a>')
+        main.prepare_responses_for_display([stored])
+        page = main.render(self.client.get('/', secure=True).wsgi_request, 'home.html',
+                           {'user': self.target, 'responses': [stored]}).content.decode()
+        self.assertIn('Alex &amp; &lt;b&gt;Sam&lt;/b&gt;', page)
+        self.assertIn('<strong>Good</strong> &amp; thanks', page)
+        self.assertIn('data-delete-response="42"', page)
 
     def test_textile_formatting_in_storage_and_email(self):
         with patch.object(main, 'Response') as entity, \

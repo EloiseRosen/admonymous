@@ -8,36 +8,6 @@
 
 {% block content %}
 
-<script type="text/javascript" charset="utf-8">
-  $(document).ready(function() {
-    $('input#delete-account').click(function() {
-      if (confirm('Are you sure you want to delete your username? This won\'t affect your Google account, but will delete all of the feedback people have left for you.')) {
-        document.getElementById('delete-account-form').submit();
-      }
-    });
-    $('a#delete-response').click(function() {
-      if (confirm('Are you sure you want to delete this message?')) {
-        document.getElementById('delete-response-id').value = $(this).attr('response_id');
-        document.getElementById('delete-response-form').submit();
-      }
-    });
-    $('.local-date').each(function() {
-      var createdAt = $(this).attr('data-created-at');
-      var createdDate = new Date(createdAt);
-      if (!createdAt || isNaN(createdDate.getTime())) {
-        return;
-      }
-      try {
-        $(this).text(createdDate.toLocaleDateString(undefined, {
-          dateStyle: 'medium'
-        }));
-      } catch (e) {
-        $(this).text(createdDate.toLocaleDateString());
-      }
-    });
-  });
-</script>
-
 {% if not user %}
 <!-- <h1>Admonymous</h1> -->
 
@@ -90,11 +60,11 @@
 
             <div class="response-meta">
               <span class="local-date" data-created-at="{{ response.create_date_utc_iso }}" style="font-weight:bold;">{{ response.create_date|date:"M j, Y" }}</span><br/>
-              <span style="color:#666;">{{ response.author|default_if_none:"anonymous" }}</span>
+              <span style="color:#666;">{{ response.display_author }}</span>
             </div>
             <div class="response-body">
-              <a class="btn small" id="delete-response" response_id="{{ response.response_id }}" style="float:right;margin:0 0 10px 10px;">delete </a>
-              {{ response.body }}
+              <a class="btn small" data-delete-response="{{ response.response_id }}" style="float:right;margin:0 0 10px 10px;">delete </a>
+              {{ response.body_html }}
             </div>
           </div>
         {% endfor %}

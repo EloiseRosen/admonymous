@@ -14,6 +14,8 @@ from django.conf import settings
 from django.core.wsgi import get_wsgi_application
 from django.shortcuts import render, redirect
 from django.utils.crypto import constant_time_compare
+from django.utils.html import format_html_join
+from django.utils.safestring import mark_safe
 from django.urls import path
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
@@ -63,8 +65,8 @@ FEEDBACK_HTML_TAGS = frozenset({
     'del', 'ins', 'sup', 'sub',
 })
 
-# The templates display stored values as HTML. Keep text HTML-escaped, and
-# allow only formatting tags without attributes after Textile conversion.
+# Preserve the existing escaped-text storage format. Only sanitized feedback
+# may include formatting tags, both on submission and when reading older data.
 TEXT_CLEANER = nh3.Cleaner(tags=set(), attributes={}, link_rel=None)
 FEEDBACK_CLEANER = nh3.Cleaner(
     tags=set(FEEDBACK_HTML_TAGS),
@@ -109,10 +111,33 @@ django_secret_key = get_secret_value(django_secret_name)
 # explicitly with ADMONYMOUS_ENV=development.
 is_local_development = os.environ.get('ADMONYMOUS_ENV') == 'development'
 
+allowed_hosts = ['admonymous.co', 'www.admonymous.co', 'crockersrules-hrd.appspot.com']
+if is_local_development:
+    allowed_hosts.extend(['localhost', '127.0.0.1', '[::1]'])
+if os.environ.get('EXTERNAL_BASE_URL'):
+    external_url = urllib.parse.urlsplit(os.environ['EXTERNAL_BASE_URL'])
+    if not external_url.hostname or (not is_local_development and external_url.scheme != 'https'):
+        raise ValueError('Set EXTERNAL_BASE_URL to a valid HTTPS origin')
+    allowed_hosts.append(external_url.hostname)
+
+
+def page_security(get_response):
+    def middleware(request):
+        response = get_response(request)
+        # Static files are served separately by App Engine.
+        response.setdefault('Cache-Control', 'private, no-store')
+        response['Content-Security-Policy'] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
+        return response
+    return middleware
+
+
 settings.configure(
     DEBUG=False,
     SECRET_KEY=django_secret_key,
-    ALLOWED_HOSTS=['*'],
+    ALLOWED_HOSTS=allowed_hosts,
     ROOT_URLCONF=__name__,
     USE_TZ=False,
     INSTALLED_APPS=[
@@ -121,6 +146,7 @@ settings.configure(
     ],
     MIDDLEWARE=[
         'django.middleware.security.SecurityMiddleware',
+        f'{__name__}.page_security',
         'ndb_middleware.NDBMiddleware',
         'django.middleware.common.CommonMiddleware',
         'django.middleware.csrf.CsrfViewMiddleware',
@@ -143,7 +169,6 @@ settings.configure(
     SECURE_HSTS_SECONDS=0 if is_local_development else 31_536_000,
     SECURE_HSTS_INCLUDE_SUBDOMAINS=False,
     SECURE_HSTS_PRELOAD=False,
-    USE_X_FORWARDED_HOST=True,
 )
 
 django.setup()
@@ -158,22 +183,26 @@ class User(ndb.Model):
     message = ndb.TextProperty()  #
     feedback_topics = ndb.TextProperty()  # one topic per line
 
+    def display_name(self):
+        return html.unescape(self.name or '')
+
     def message_html(self):
         if not self.message:
             return ""
         msg = self.message.replace("\r\n", "\n").replace("\r", "\n")
-        return msg.replace("\n", "<br/>\n")
+        return format_html_join(mark_safe('<br/>\n'), '{}',
+                                ((html.unescape(line),) for line in msg.split('\n')))
 
     def feedback_topics_list(self):
         if not self.feedback_topics:
             return []
         topics = self.feedback_topics.replace("\r\n", "\n").replace("\r", "\n")
-        return [topic.strip() for topic in topics.split("\n") if topic.strip()]
+        return [html.unescape(topic.strip()) for topic in topics.split("\n") if topic.strip()]
 
     def first_name(self):
         if not self.name:
             return ''
-        return self.name.split(" ", 1)[0]
+        return self.display_name().split(" ", 1)[0]
 
 class Response(ndb.Model):
     user = ndb.KeyProperty(kind=User)
@@ -321,6 +350,8 @@ def get_bounded_int_value(s, default, lower_bound=None, upper_bound=None):
 def prepare_responses_for_display(responses):
     for response in responses:
         response.response_id = response.key.id()
+        response.display_author = html.unescape(response.author or 'anonymous')
+        response.body_html = mark_safe(sanitize_feedback_html(response.body))
         create_date = response.create_date
         if create_date and create_date.tzinfo is not None:
             create_date = create_date.astimezone(datetime.timezone.utc).replace(tzinfo=None)
@@ -457,6 +488,7 @@ def home(request):
 
     return render(request, 'home.html', template_values)
 
+@require_POST
 def home_post(request):
     user = get_current_user(request)
     if not user:
@@ -581,6 +613,7 @@ def user_page(request, username):
     status = 200 if target_user else 404
     return render_user_template(request, target_user, current_user, status=status)
 
+@require_POST
 def user_page_post(request, username):
     target_user = get_user_by_username(username)
     current_user = get_current_user(request)
@@ -679,8 +712,8 @@ def user_page_post(request, username):
         )
         notification.render_and_send('notification', {
             'target_user': target_user,
-            'author': None if author == 'anonymous' else author,
-            'body_html': processed_body_html,
+            'author': None if author == 'anonymous' else html.unescape(author),
+            'body_html': mark_safe(processed_body_html),
             'body_txt': body_raw
         })
 
@@ -764,11 +797,9 @@ def _external_base_url(request):
     if override:
         return override.rstrip('/')
 
-    host = request.get_host().split(',')[0]
-    if host.startswith('localhost') or host.startswith('127.0.0.1'):
-        scheme = 'http'
-    else:
-        scheme = 'https'
+    host = request.get_host()
+    local_host = urllib.parse.urlsplit('//' + host).hostname in ('localhost', '127.0.0.1', '::1')
+    scheme = request.scheme if is_local_development and local_host else 'https'
     return f"{scheme}://{host}"
 
 def _https_absolute_uri(request, path_or_fullpath):
@@ -789,11 +820,9 @@ def login_view(request):
 
     flow.redirect_uri = _https_absolute_uri(request, reverse('oauth_callback'))
 
-    # request offline access so that google gives us a refresh token
-    # 'include_granted_scopes' merges existing grants in case the user already gave consent
+    # Only the sign-in request needs Google access.
     authorization_url, state_bytes = flow.authorization_url(
-        access_type='offline',
-        include_granted_scopes='true'
+        access_type='online'
     )
     if isinstance(state_bytes, bytes):
         state_str = state_bytes.decode('utf-8', errors='ignore')
@@ -866,7 +895,9 @@ def oauth_callback(request):
         logging.warning("Google sign-in unavailable (%s)", type(error).__name__)
         return _signin_retry(request, status=503)
 
-    if not isinstance(userinfo, dict) or not userinfo.get('email'):
+    # Existing accounts are matched by email, so require Google's verification.
+    if (not isinstance(userinfo, dict) or userinfo.get('email_verified') is not True
+            or not isinstance(userinfo.get('email'), str) or not userinfo['email'].strip()):
         return _signin_retry(request)
     email = userinfo['email']
     name_raw = force_str(userinfo.get('name') or '')
