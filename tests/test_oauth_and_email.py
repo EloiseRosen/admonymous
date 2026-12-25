@@ -135,6 +135,18 @@ class SignInTests(unittest.TestCase):
                 self.assert_retry(self.callback(state=self.login(), code='private-code'))
             user.query.assert_not_called()
 
+    def test_signup_needs_explicit_username_claim(self):
+        self.send.side_effect = [self.token(), google_response({
+            'email': 'user@example.org', 'email_verified': True, 'name': 'New Person',
+        })]
+        with patch.object(main, 'User') as user:
+            user.query.return_value.get.return_value = None
+            user.return_value.key.urlsafe.return_value = b'user-id'
+            response = self.callback(state=self.state, code='private-code')
+        self.assertEqual(response.url, '/')
+        user.assert_called_once_with(google_account_str='user@example.org', name='New Person')
+        user.return_value.put.assert_called_once()
+
     def test_success_and_replay(self):
         self.send.side_effect = [self.token(), google_response({'email': 'user@example.org', 'email_verified': True})]
         with patch.object(main, 'User') as user:
