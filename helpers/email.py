@@ -24,7 +24,7 @@ def _send_with_retries(client, message):
             response = client.send(message)
             status = response.status_code
             if 200 <= status < 300:
-                return
+                return True
             headers = response.headers
         except Exception as error:
             cause = error.reason if isinstance(error, URLError) else error
@@ -76,7 +76,7 @@ class EmailMessage(object):
         self.body = loader.render_to_string(f'_email/{template_name}.txt', template_values)
 
         if not DEBUG:
-            self.send()
+            return self.send()
 
     def render(self, template_name, additional_template_values):
         """
@@ -126,4 +126,4 @@ class EmailMessage(object):
         # (e.g. Chrome's "Always use secure connections") warn before opening them.
         message.tracking_settings = TrackingSettings(
             click_tracking=ClickTracking(enable=False, enable_text=False))
-        _send_with_retries(sg, message)
+        return _send_with_retries(sg, message)

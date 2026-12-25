@@ -18,10 +18,15 @@ class FeedbackTests(unittest.TestCase):
         self.target = main.User(username='reader', name='Reader',
                                 google_account_str='reader@example.org')
         for target, value in [('main.get_user_by_username', self.target),
+                              ('main.reserve_feedback', main.Delivery('saved', self.target.google_account_str)),
                               ('main.filt.decide', True)]:
             p = patch(target, return_value=value)
             p.start()
             self.addCleanup(p.stop)
+
+        txn = patch('main.ndb.transaction', side_effect=lambda callback: callback())
+        txn.start()
+        self.addCleanup(txn.stop)
 
     def test_feedback_page_policy_and_post_only_forms(self):
         response = self.client.get('/reader', secure=True)
@@ -99,6 +104,26 @@ class FeedbackTests(unittest.TestCase):
         )
         self.assertEqual(formatted, '<p><strong>hello</strong>there</p>')
         self.assertEqual(main.sanitize_feedback_html(formatted), formatted)
+
+    def test_accepted_and_suppressed_activity_despite_same_http_response(self):
+        with patch.object(main, 'Response') as entity, \
+                patch.object(main.email.EmailMessage, 'send', return_value=True) as send, \
+                patch.object(main.activity, 'count') as count:
+            accepted = self.client.post('/reader/post', {'body': 'hello'}, secure=True)
+            hidden = self.client.post('/reader/post', {'email': 'hidden'}, secure=True)
+            with patch('main.reserve_feedback', return_value=main.Delivery('suppressed')):
+                limited = self.client.post('/reader/post', {'body': 'again'}, secure=True)
+            with patch('main.reserve_feedback', return_value=main.Delivery('mail_limited')):
+                saved = self.client.post('/reader/post', {'body': 'hello'}, secure=True)
+        for response in (accepted, hidden, limited, saved):
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'Feedback successfully submitted', response.content)
+        self.assertEqual(entity.return_value.put.call_count, 2)
+        send.assert_called_once()
+        self.assertEqual([call.args[0] for call in count.call_args_list],
+                         ['feedback_accepted', 'mail_reserved', 'mail_accepted',
+                          'feedback_suppressed', 'feedback_suppressed', 'feedback_accepted',
+                          'mail_limited'])
 
     def test_no_visible_content_is_rejected(self):
         with patch.object(main, 'Response') as entity, \

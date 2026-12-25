@@ -54,6 +54,9 @@
     {% if user.username %}
     <div style="padding:0 22px;">
       
+      {% if user.link_unavailable %}
+        <div class="alert-message error">Your public link is unavailable. Choose a new username below to receive feedback.</div>
+      {% endif %}
       {% if responses %}
         {% for response in responses %}
           <div class="response">
@@ -71,7 +74,7 @@
         <div class="alert-message block-message info" style="text-align:center;">
   	If you don't feel right at home receiving feedback, please take a minute to read <a href="/suggestions?receiving" target="_new">some suggestions</a>.
         </div>
-      {% else %}
+      {% elif not user.link_unavailable %}
         <h1>Welcome!</h1>
         <div class="alert-message block-message info">
           You don't have any feedback yet. <br/>
@@ -146,6 +149,7 @@
         <textarea name="message" id="message" maxlength="{{ max_profile_message_length }}"{% if message_error %} class="error" aria-invalid="true" aria-describedby="profile-error"{% endif %} style="width:502px;height:75px;margin:0 0 4px 0;">{{ message_form_value|force_escape }}</textarea><br/>
         <label for="feedback_topics">Specific things you'd like feedback on, one per line (optional; up to 25 topics, 200 characters each):</label>
         <textarea name="feedback_topics" id="feedback_topics"{% if feedback_topics_error %} class="error" aria-invalid="true" aria-describedby="profile-error"{% endif %} style="width:502px;height:75px;margin:0 0 4px 0;">{{ feedback_topics_form_value|force_escape }}</textarea><br/>
+        <p>Changing your username permanently retires your old link.</p>
         <input name="name" id="name" maxlength="{{ max_profile_name_length }}" value="{{ name_form_value|force_escape }}"{% if name_error %} class="error" aria-invalid="true" aria-describedby="profile-error"{% endif %} style="height:29px;"/>
         <input name="username" id="username" maxlength="{{ max_username_length }}" value="{{ username_form_value|force_escape }}"{% if username_error or username_taken %} class="error" aria-invalid="true" aria-describedby="{% if username_error %}profile-error{% else %}username-taken-error{% endif %}"{% endif %} style="height:29px;"/>
         <input type="submit" class="btn secondary" name="submit" value="Change" id="submit"/>
@@ -176,6 +180,7 @@
           {% endif %}
           <label for="name">Your full name</label>
           <input name="name" id="name" maxlength="{{ max_profile_name_length }}" value="{{ name_form_value|force_escape }}"{% if name_error %} class="error" aria-invalid="true" aria-describedby="profile-error"{% endif %} style="height:29px;"/><br/>
+          <p>Your page becomes public when you save a username.</p>
           <label for="username">Pick a username</label>
           <input name="username" id="username" maxlength="{{ max_username_length }}" value="{{ username_form_value|force_escape }}"{% if username_error or username_taken %} class="error" aria-invalid="true" aria-describedby="{% if username_error %}profile-error{% else %}username-taken-error{% endif %}"{% endif %} style="height:29px;"/><br/><br/>
           <label for="message">Write a brief note to tell people what kind of feedback you want (optional):</label>
@@ -185,8 +190,10 @@
           <input type="submit" class="btn secondary" name="submit" value="Begin" id="submit" style="float:right;"/>
     	  </fieldset>
       </form>
+      <button type="button" class="btn danger" id="delete-account">Delete user account</button>
+      <form id="delete-account-form" action="/delete_username" method="post" hidden>{% csrf_token %}</form>
     </div>
-    
+
   {% endif %}
   
 {% endif %}  

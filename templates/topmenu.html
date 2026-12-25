@@ -1,11 +1,11 @@
 {% block topmenu %}
 
 
-  {% if user.username %}
+  {% if user %}
   <div style="height:78px;padding:19px 32px 0 22px;">
     <div style="float:left;">
-      <h2>{{ user.display_name }} ({{ user.username }})</h2>
-      <a href="/">My received feedback</a> | <a href="/{{ user.username }}">My public page</a> | <a href="/suggestions">Suggestions and FAQ</a> | <a href="/contact">Contact</a> | <a href="/logout" id="logout-link">Log out</a>
+      <h2>{{ user.display_name }}{% if user.username %} ({{ user.username }}){% endif %}</h2>
+      <a href="/">My received feedback</a> | {% if user.username and not user.link_unavailable %}<a href="/{{ user.username }}">My public page</a> | {% endif %}<a href="/suggestions">Suggestions and FAQ</a> | <a href="/contact">Contact</a> | <a href="/logout" id="logout-link">Log out</a>
     </div>
     <div style="float:right;text-align:right;">
       <a href="/"><img src="/static/images/Admonymous_logo.png" width="288" height="45" style="margin:20px 0 0 0;"/></a>

@@ -1,0 +1,22 @@
+{
+  "displayName": "Admonymous activity warning",
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "Unusual successful or rejected operations",
+      "conditionMatchedLog": {
+        "filter": "resource.type=\"gae_app\" AND resource.labels.module_id=\"default\" AND (textPayload:\"admonymous_activity_warning\" OR jsonPayload.message:\"admonymous_activity_warning\")"
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "300s"
+    },
+    "autoClose": "3600s"
+  },
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "Check aggregate operation counts and serving versions. Review successful feedback, mail and account activity as well as suppressions. Keep private request logs excluded."
+  }
+}

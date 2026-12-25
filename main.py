@@ -24,7 +24,7 @@ from google.cloud import ndb
 from google.cloud import secretmanager
 from django.utils.encoding import force_str, smart_str
 from textile import textile
-from helpers import email
+from helpers import activity, email
 import nh3
 import google_auth_oauthlib.flow
 from oauthlib.oauth2 import (
@@ -37,6 +37,7 @@ import hashlib
 import threading
 import unicodedata
 from collections import deque
+from dataclasses import dataclass
 from feedback_topics import (
     MAX_FEEDBACK_TOPICS_INPUT_LENGTH,
     FeedbackTopicsValidationError,
@@ -137,6 +138,15 @@ def page_security(get_response):
 settings.configure(
     DEBUG=False,
     SECRET_KEY=django_secret_key,
+    LOGGING={
+        'version': 1,
+        'disable_existing_loggers': False,
+        'handlers': {'counts': {'class': 'helpers.activity.RequestCounts'}},
+        'loggers': {
+            name: {'handlers': ['counts'], 'level': 'WARNING', 'propagate': False}
+            for name in ('django.request', 'django.security')
+        },
+    },
     ALLOWED_HOSTS=allowed_hosts,
     ROOT_URLCONF=__name__,
     USE_TZ=False,
@@ -176,6 +186,7 @@ django.setup()
 
 class User(ndb.Model): 
     username = ndb.StringProperty()
+    deleting = ndb.BooleanProperty(default=False, indexed=False)
     name = ndb.StringProperty()
     google_account_str = ndb.StringProperty() # legacy version google_account, new version google_account_str
     create_date = ndb.DateTimeProperty(auto_now_add=True)
@@ -203,6 +214,18 @@ class User(ndb.Model):
         if not self.name:
             return ''
         return self.display_name().split(" ", 1)[0]
+
+
+class UsernameClaim(ndb.Model):
+    # A retired link has no owner. It cannot be assigned to anyone else.
+    owner = ndb.KeyProperty(kind=User, indexed=False)
+
+
+class FeedbackBudget(ndb.Model):
+    hour = ndb.IntegerProperty(indexed=False)
+    messages = ndb.IntegerProperty(default=0, indexed=False)
+    notices = ndb.IntegerProperty(default=0, indexed=False)
+
 
 class Response(ndb.Model):
     user = ndb.KeyProperty(kind=User)
@@ -365,7 +388,11 @@ def get_current_user(request):
     if not user_key_urlsafe:
         return None
     key = ndb.Key(urlsafe=user_key_urlsafe)
-    return key.get()
+    user = key.get()
+    if user and user.username:
+        match = get_user_by_username(user.username)
+        user.link_unavailable = not match or match.key != key
+    return user
 
 def sanitize_user_input(dirty_text):
     text = dirty_text or ""
@@ -400,7 +427,8 @@ def normalize_newlines(text):
 def get_profile_form_values(user):
     return {
         'name_form_value': html.unescape(user.name or ''),
-        'username_form_value': html.unescape(user.username or ''),
+        'username_form_value': (html.unescape(user.username) if user.username else
+                                normalize_username(user.display_name(), '-')[:MAX_USERNAME_LENGTH]),
         'message_form_value': html.unescape(user.message or ''),
         'feedback_topics_form_value': html.unescape(user.feedback_topics or ''),
     }
@@ -419,10 +447,95 @@ def render_user_template(request, target_user, current_user, status=200, **value
     return render(request, 'user.html', template_values, status=status)
 
 
+def claim_key(username):
+    # The key survives account deletion. Do not copy the literal username to it.
+    return ndb.Key(UsernameClaim, hashlib.sha256(username.encode('utf-8')).hexdigest())
+
+
+def legacy_owners(username):
+    # Non-ancestor queries are outside transactions for older Datastore databases.
+    # All new assignments and releases must also lock the same claim key.
+    return User.query(User.username == username).fetch(2, keys_only=True)
+
+
+def owns_link(username, key):
+    claim = claim_key(username).get(use_cache=False)
+    return claim is None or claim.owner == key
+
+
 def get_user_by_username(username):
-    if len(username.encode('utf-8')) > MAX_INDEXED_STRING_BYTES:
+    if (not username or len(username.encode('utf-8')) > MAX_INDEXED_STRING_BYTES
+            or username in ROUTE_NAMES):
         return None
-    return User.query(User.username == username).get()
+    owners = legacy_owners(username)
+    if len(owners) > 1:
+        activity.count('recipient_ambiguous')
+        return None
+    if not owners:
+        # The built-in contact link used to create its recipient on GET.
+        # Only create a synthetic row on the first accepted submission.
+        if username == 'admonymous':
+            key = ndb.Key(User, 'system-contact')
+            if owns_link(username, key) and key.get(use_cache=False) is None:
+                return User(key=key, username=username, name='Admonymous')
+        return None
+    key, = owners
+    user = key.get(use_cache=False)
+    if not user or user.deleting or user.username != username or not owns_link(username, key):
+        return None
+    if username == 'admonymous' and user.google_account_str:
+        return None
+    return user
+
+
+def retire_link(username, key):
+    # Retire a legacy duplicate even if another row still uses the same name.
+    if username and owns_link(username, key):
+        UsernameClaim(key=claim_key(username), owner=None).put()
+
+
+def save_profile(user, username, name, message, feedback_topics):
+    if (not username or username in ROUTE_NAMES or username == 'admonymous'
+            or (username == 'admonymous_feedback' and user.username != username)):
+        return None
+    owners = legacy_owners(username)
+    if owners and owners != [user.key]:
+        return None
+
+    def save():
+        current = user.key.get(use_cache=False)
+        if (not current or current.deleting or current.username != user.username
+                or not owns_link(username, user.key)):
+            return None
+        if current.username != username:
+            retire_link(current.username, current.key)
+        UsernameClaim(key=claim_key(username), owner=current.key).put()
+        current.username = username
+        current.name = name
+        current.message = message
+        current.feedback_topics = feedback_topics
+        current.put()
+        return current
+
+    return ndb.transaction(save)
+
+
+def delete_account(key):
+    def disable():
+        current = key.get(use_cache=False)
+        if current:
+            retire_link(current.username, key)
+            recipient_budget_key(key).delete()
+            current.deleting = True
+            current.put()
+
+    ndb.transaction(disable)
+    # Close the inbox first. Leave the account available for a deletion retry
+    # if the request is interrupted while removing a large inbox.
+    query = Response.query(Response.user == key)
+    while batch := query.fetch(200, keys_only=True):
+        ndb.delete_multi(batch)
+    key.delete()
 
 
 def normalize_username(value, spacechar='_'):
@@ -542,17 +655,15 @@ def home_post(request):
     ))
 
     if not has_validation_error:
-        existing = User.query(User.username == username).get()
-        if existing and existing.key != user.key:
+        saved = save_profile(user, username, sanitize_single_line_user_input(raw_name),
+                             sanitize_user_input(raw_message), feedback_topics)
+        if saved is None:
+            activity.count('username_conflict')
             username_taken = username
-
-        if not username_taken:
+        else:
+            activity.count('profile_saved')
             success = True if user.username else None
-            user.username = username
-            user.name = sanitize_single_line_user_input(raw_name)
-            user.message = sanitize_user_input(raw_message)
-            user.feedback_topics = feedback_topics
-            user.put()
+            user = saved
             profile_saved = True
 
     if profile_saved:
@@ -605,13 +716,96 @@ def home_post(request):
 
 def user_page(request, username):
     target_user = get_user_by_username(username)
-    if (username == 'admonymous') and not target_user:
-        target_user = User(username='admonymous', name='Admonymous')
-        target_user.put()
 
     current_user = get_current_user(request)
     status = 200 if target_user else 404
     return render_user_template(request, target_user, current_user, status=status)
+
+
+# Fixed UTC hours, across all instances. Only one counter row per recipient
+# plus one for the whole site. Nothing here identifies a sender.
+RECIPIENT_MESSAGES = 60
+SITE_MESSAGES = 500
+RECIPIENT_NOTICES = 5
+SITE_NOTICES = 100
+
+
+def recipient_budget_key(user_key):
+    return ndb.Key(FeedbackBudget, 'inbox', parent=user_key)
+
+
+def current_budget(key, hour):
+    budget = key.get(use_cache=False)
+    if budget is None or budget.hour != hour:
+        return FeedbackBudget(key=key, hour=hour)
+    return budget
+
+
+@dataclass(frozen=True)
+class Delivery:
+    outcome: str
+    recipient: str | None = None
+    warnings: tuple = ()
+    last_notice: bool = False
+
+
+def reserve_feedback(target):
+    # Inside the same transaction as the inbox write. A rename or deletion
+    # between the public lookup and this transaction invalidates the request.
+    current = target.key.get(use_cache=False)
+    new_contact = (current is None and target.username == 'admonymous'
+                   and target.key.id() == 'system-contact')
+    if new_contact:
+        current = target
+    if (not current or current.deleting or current.username != target.username
+            or not owns_link(target.username, target.key)):
+        return Delivery('unavailable')
+    recipient = current.google_account_str
+    if current.username == 'admonymous':
+        if recipient:
+            return Delivery('unavailable')
+        recipient = 'eloise.rosen@gmail.com'
+
+    hour = int(time.time()) // 3600
+    inbox = current_budget(recipient_budget_key(target.key), hour)
+    site = current_budget(ndb.Key(FeedbackBudget, 'site'), hour)
+    if inbox.messages >= RECIPIENT_MESSAGES or site.messages >= SITE_MESSAGES:
+        return Delivery('suppressed')
+
+    warnings = []
+    inbox.messages += 1
+    site.messages += 1
+    if inbox.messages == 15:
+        warnings.append('recipient_feedback')
+    if site.messages == 50:
+        warnings.append('site_feedback')
+    outcome = 'saved'
+    last_notice = False
+    if recipient and inbox.notices < RECIPIENT_NOTICES and site.notices < SITE_NOTICES:
+        inbox.notices += 1
+        site.notices += 1
+        last_notice = inbox.notices == RECIPIENT_NOTICES or site.notices == SITE_NOTICES
+        if site.notices == 80:
+            warnings.append('site_mail')
+    elif recipient:
+        recipient = None
+        outcome = 'mail_limited'
+    if new_contact:
+        current.put()
+    ndb.put_multi([inbox, site])
+    return Delivery(outcome, recipient, tuple(warnings), last_notice)
+
+
+def store_feedback(target, body, author):
+    def save():
+        delivery = reserve_feedback(target)
+        if delivery.outcome in ('saved', 'mail_limited'):
+            Response(body=body, author=author, user=target.key, revealed=True).put()
+        return delivery
+
+    # Retries must never send a second email or increment activity counters.
+    return ndb.transaction(save)
+
 
 @require_POST
 def user_page_post(request, username):
@@ -622,6 +816,7 @@ def user_page_post(request, username):
 
     email_flag = request.POST.get('email', '')
     if email_flag:
+        activity.count('feedback_suppressed')
         return render_user_template(
             request,
             target_user,
@@ -638,6 +833,7 @@ def user_page_post(request, username):
     }
 
     def validation_error(message, field):
+        activity.count('feedback_invalid')
         return render_user_template(
             request,
             target_user,
@@ -668,6 +864,7 @@ def user_page_post(request, username):
 
     client_ip = get_client_ip(request)
     if not filt.decide(client_ip, body_stripped):
+        activity.count('feedback_suppressed')
         return render_user_template(
             request,
             target_user,
@@ -688,34 +885,34 @@ def user_page_post(request, username):
     if not visible_body:
         return validation_error('Enter feedback before submitting.', 'body')
 
-    response_entity = Response(
-        body=processed_body_html,
-        author=author,
-        user=target_user.key,
-        revealed=True
-    )
-    response_entity.put()
+    delivery = store_feedback(target_user, processed_body_html, author)
+    if delivery.outcome == 'unavailable':
+        return render_user_template(request, None, current_user, status=404)
+    if delivery.outcome == 'suppressed':
+        activity.count('feedback_suppressed')
+        return render_user_template(request, target_user, current_user, success=True)
 
-    if target_user.google_account_str:
-        target_email = target_user.google_account_str
-    elif target_user.username == 'admonymous':
-        target_email = 'eloise.rosen@gmail.com'
-    else:
-        target_email = None
-
-    if target_email:
+    activity.count('feedback_accepted')
+    for warning in delivery.warnings:
+        activity.warning(warning)
+    if delivery.outcome == 'mail_limited':
+        activity.count('mail_limited')
+    if delivery.recipient:
+        activity.count('mail_reserved')
         subject_author = 'Someone' if author == 'anonymous' else author
         notification = email.EmailMessage(
             sender='Admonymous <notify@admonymous.co>',
-            to=target_email,
+            to=delivery.recipient,
             subject=f'{subject_author} left you a response on Admonymous'
         )
-        notification.render_and_send('notification', {
+        accepted = notification.render_and_send('notification', {
+            'last_notice': delivery.last_notice,
             'target_user': target_user,
             'author': None if author == 'anonymous' else html.unescape(author),
             'body_html': mark_safe(processed_body_html),
             'body_txt': body_raw
         })
+        activity.count('mail_accepted' if accepted else 'mail_failed')
 
     return render_user_template(
         request,
@@ -780,10 +977,7 @@ def delete_user(request):
     user = get_current_user(request)
     if not user:
         return redirect('/')
-    user_resps = Response.query(Response.user == user.key).fetch()
-    for r in user_resps:
-        r.key.delete()
-    user.key.delete()
+    delete_account(user.key)
     request.session.flush()
     return redirect('/')
 
@@ -837,6 +1031,7 @@ def login_view(request):
 
 
 def _signin_retry(request, status=400, *, denied=False):
+    activity.count('signin_rejected')
     # The callback URL can contain a code. Keep it out of referrers and analytics.
     response = render(request, 'signin_retry.html', {
         'denied': denied,
@@ -906,19 +1101,12 @@ def oauth_callback(request):
 
     existing_user = User.query(User.google_account_str == email).get()
     if not existing_user:
-        placeholder_username = (
-            normalize_username(bounded_name, spacechar='-')[:MAX_USERNAME_LENGTH]
-            or 'user'
-        )
+        # A suggestion in the form is private until the user claims it.
+        existing_user = User(google_account_str=email, name=name_clean)
+        existing_user.put()
+        activity.count('signup')
 
-        new_user = User(
-            google_account_str=email,
-            name=name_clean,
-            username=placeholder_username
-        )
-        new_user.put()
-        existing_user = new_user
-
+    activity.count('signin')
     request.session.cycle_key()
     request.session['user_key'] = existing_user.key.urlsafe().decode('utf-8')
     request.session['auth_session_version'] = AUTH_SESSION_VERSION
@@ -938,6 +1126,10 @@ urlpatterns = [
     path('<str:username>', user_page, name='user_page'),
     path('<str:username>/post', user_page_post, name='user_page_post'),
 ]
+
+ROUTE_NAMES = {'static', 'robots.txt', 'favicon.ico'} | {
+    str(route.pattern) for route in urlpatterns if '<' not in str(route.pattern)
+}
 
 application = get_wsgi_application()
 
