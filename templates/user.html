@@ -9,12 +9,12 @@
         Feedback successfully submitted!
       </div>
     {% else %}
-			<h1 style="text-align:center;">Leave a message for {{ target_user.name }}</h1>
+			<h1 style="text-align:center;">Leave a message for {{ target_user.display_name }}</h1>
       <div class="well" id="user-message">
         {% if target_user.message %}
         {{ target_user.message_html }}
         <div id="sig">
-          &mdash; {{ target_user.name }}
+          &mdash; {{ target_user.display_name }}
         </div>
         {% else %}
         {% if not user %}
@@ -22,7 +22,7 @@
            Leave anonymous admonition and admiration for your friends and coworkers. If you would like a page of your own, <a href="/login" target="_blank" class="nodecorate">log in with your Google account</a>.
          </div>
          {% endif %}
-        Constructively admonish {{ target_user.name }}:
+        Constructively admonish {{ target_user.display_name }}:
         {% endif %}
         <div style="clear:both;"></div>
       </div>

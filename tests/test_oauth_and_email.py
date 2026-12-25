@@ -31,7 +31,7 @@ def google_response(body, status=200):
 
 class SignInTests(unittest.TestCase):
     def setUp(self):
-        self.client = Client()
+        self.client = Client(HTTP_HOST='www.admonymous.co')
         self.start_patch = patch('main.get_secret_value', return_value='test-only')
         self.start_patch.start()
         self.addCleanup(self.start_patch.stop)
@@ -119,8 +119,24 @@ class SignInTests(unittest.TestCase):
             self.assertNotIn('private-code', str(logs.output))
         self.assertTrue(all(c.kwargs['timeout'] == main.OAUTH_TIMEOUT for c in self.send.call_args_list))
 
+    def test_login_uses_allowed_host_and_online_access(self):
+        self.assertEqual(self.login_params['access_type'], ['online'])
+        response = self.client.get('/login', secure=True, HTTP_X_FORWARDED_HOST='other.example')
+        params = parse_qs(urlsplit(response.url).query)
+        self.assertEqual(params['redirect_uri'], ['https://www.admonymous.co/oauth-callback'])
+        self.assertEqual(self.client.get('/login', secure=True, HTTP_HOST='other.example').status_code, 400)
+
+    def test_requires_verified_email_before_account_lookup(self):
+        with patch.object(main, 'User') as user:
+            for info in ({'email': 'user@example.org'},
+                         {'email': 'user@example.org', 'email_verified': False},
+                         {'email': 'user@example.org', 'email_verified': 'false'}):
+                self.send.side_effect = [self.token(), google_response(info)]
+                self.assert_retry(self.callback(state=self.login(), code='private-code'))
+            user.query.assert_not_called()
+
     def test_success_and_replay(self):
-        self.send.side_effect = [self.token(), google_response({'email': 'user@example.org'})]
+        self.send.side_effect = [self.token(), google_response({'email': 'user@example.org', 'email_verified': True})]
         with patch.object(main, 'User') as user:
             user.query.return_value.get.return_value.key.urlsafe.return_value = b'user-id'
             response = self.callback(state=self.state, code='private-code')
