@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from django.test import Client
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import ndb
 
@@ -59,6 +60,40 @@ class DatastoreTests(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=len(inputs)) as pool:
             return list(pool.map(run, inputs))
+
+    def test_public_link_is_visible_only_after_an_exclusive_claim(self):
+        import ndb_middleware
+        user = self.user()
+        browser = Client(HTTP_HOST='www.admonymous.co')
+        session = browser.session
+        session['user_key'] = user.key.urlsafe().decode()
+        session['auth_session_version'] = main.AUTH_SESSION_VERSION
+        session.save()
+        browser.cookies[main.settings.SESSION_COOKIE_NAME] = session.session_key
+        # Middleware opens a fresh NDB context on the request thread.
+        def exercise_browser():
+            self.assertNotIn(b'My public page', browser.get('/', secure=True).content)
+            form = {'name': 'Reader', 'username': 'Test Reader'}
+            saved = browser.post('/post_home', form, secure=True)
+            self.assertIn(b'https://www.admonymous.co/test_reader', saved.content)
+            self.assertIn(b'My public page', browser.get('/', secure=True).content)
+            with patch.object(main.email.EmailMessage, 'send', return_value=True) as mail:
+                result = browser.post('/test_reader/post', {'body': 'Feedback'}, secure=True)
+                self.assertEqual(result.status_code, 200)
+                mail.assert_called_once()
+            self.assertIn(b'Feedback', browser.get('/', secure=True).content)
+            with self.client.context():
+                self.user('test_reader')
+            private = browser.get('/', secure=True)
+            self.assertIn(b'Your public link is unavailable', private.content)
+            self.assertNotIn(b'My public page', private.content)
+            self.assertIn(b'Feedback', private.content)
+            self.assertEqual(browser.get('/test_reader', secure=True).status_code, 404)
+            self.assertEqual(browser.post('/test_reader/post', {'body': 'Test'}, secure=True).status_code, 404)
+
+        with patch.object(ndb_middleware, 'client', self.client), ThreadPoolExecutor(1) as worker:
+            worker.submit(exercise_browser).result()
+        self.assertEqual(main.Response.query().count(), 1)
 
     def test_racing_claims_allow_one_owner(self):
         users = [self.user() for _ in range(4)]
