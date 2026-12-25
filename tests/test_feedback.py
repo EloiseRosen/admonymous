@@ -32,6 +32,16 @@ class FeedbackTests(unittest.TestCase):
         for path in ('/reader/post', '/post_home'):
             self.assertEqual(self.client.get(path, secure=True).status_code, 405)
 
+    def test_suggestions_use_local_script_and_fragment_links(self):
+        response = self.client.get('/suggestions', secure=True)
+        self.assertEqual(response.status_code, 200)
+        page = response.content.decode()
+        self.assertEqual(page.lower().count('<script'), 1)
+        self.assertIn('src="/static/pages.js"', page)
+        for topic in ('giving', 'receiving', 'anonymity', 'faq'):
+            self.assertIn(f'<a href="#{topic}">', page)
+            self.assertIn(f'<a name="{topic}">', page)
+
     def test_existing_feedback_rendered_with_current_formatting_policy(self):
         stored = SimpleNamespace(key=SimpleNamespace(id=lambda: 42), create_date=None,
                                  author='Alex &amp; <b>Sam</b>',

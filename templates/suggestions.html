@@ -2,22 +2,6 @@
 
 {% block content %}
 
-<SCRIPT TYPE="text/javascript">
-<!--
-function popup(mylink, windowname)
-{
-if (! window.focus)return true;
-var href;
-if (typeof(mylink) == 'string')
-   href=mylink;
-else
-   href=mylink.href;
-window.open(href, windowname, 'width=400,height=200,scrollbars=yes');
-return false;
-}
-//-->
-</SCRIPT>
-
 <div style="width:600px;margin:30px auto 0 auto;">
 {% if not topic %}
 
@@ -25,8 +9,7 @@ return false;
 
 <ul>
   {% for current_topic in topic_list %}
-  <li><a href="#{{ current_topic.name }}"</a>{{ current_topic.description }}</a></li>
-  <!-- onClick="return popup(this, '{{ current_topic.description }}')">{{ current_topic.description }}</a></p> -->
+  <li><a href="#{{ current_topic.name }}">{{ current_topic.description }}</a></li>
   {% endfor %}
 </ul>
 
